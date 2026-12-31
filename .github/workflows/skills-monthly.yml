@@ -1,0 +1,243 @@
+name: Skill 月检与手动更新
+
+# 每月 1 日北京时间 09:17 计划运行。默认只读，不自动替换文件。
+# 手动运行时勾选“生成更新分支”，才会在本仓库创建新分支。
+# 在运行摘要中点击比较链接，检查差异后自行创建和合并 PR。
+"on":
+  schedule:
+    - cron: '17 1 1 * *'
+  workflow_dispatch:
+    inputs:
+      prepare:
+        description: 生成更新分支（不勾选时只检查，不会自动合并）
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: 检查版本（只读）
+    if: github.event_name == 'schedule' || inputs.prepare != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      PREPARE: '0'
+    steps: &steps
+      - name: 对比来源并生成报告
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import base64, hashlib, json, os, re, time, urllib.request, urllib.error, urllib.parse
+          from pathlib import Path
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          if repo.lower() != "leeasi/skill-" or os.environ["GITHUB_REF"] != "refs/heads/main":
+              raise SystemExit("请在 LeeAsi/skill- 的 main 分支运行。")
+          write = os.environ["PREPARE"] == "1" and os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+          summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
+          root = ".agents/skills/"
+          index = root + "README.md"
+          group = (
+              "brainstorming diagnosing-superpowers dispatching-parallel-agents executing-plans "
+              "finishing-a-development-branch receiving-code-review requesting-code-review "
+              "subagent-driven-development systematic-debugging test-driven-development "
+              "using-git-worktrees using-superpowers verification-before-completion writing-plans writing-skills"
+          ).split()
+          # 仓库和范围固定。当前版本从技能目录的 README 读取，合并后自动跟随更新。
+          sources = {
+              "vercel-labs/skills": "skills/find-skills",
+              "obra/superpowers": "skills",
+              "OthmanAdi/planning-with-files": ".agents/skills/planning-with-files",
+              "upstash/context7": "skills/context7-cli",
+              "anthropics/skills": "skills/frontend-design",
+              "aAAaqwq/AGI-Super-Team": "skills/multi-search-engine",
+              "UseAI-pro/openclaw-skills-security": "skills/skill-vetter",
+          }
+
+          def report(s):
+              with summary.open("a", encoding="utf-8") as f:
+                  print(s, file=f)
+
+          def request(owner, path, body=None):
+              if body is not None and (not write or owner != repo or path not in
+                      {"git/blobs", "git/trees", "git/commits", "git/refs"}):
+                  raise ValueError("不允许写入此位置")
+              url = "https://api.github.com/repos/" + owner + "/" + path
+              data = None if body is None else json.dumps(body).encode()
+              hdr = {"Accept": "application/vnd.github+json", "Content-Type": "application/json",
+                     "User-Agent": "skill-monthly-check"}
+              auth = True
+              for i in range(3):
+                  try:
+                      req = urllib.request.Request(url, data=data, headers=hdr)
+                      if auth:
+                          req.add_unredirected_header("Authorization", "Bearer " + os.environ["GH_TOKEN"])
+                      with urllib.request.urlopen(req, timeout=30) as r:
+                          return json.load(r)
+                  except urllib.error.HTTPError as e:
+                      if owner != repo and auth and e.code in (401,403,404) and i < 2:
+                          auth = False
+                          continue
+                      if body is not None or i == 2 or e.code < 500:
+                          raise
+                  except (TimeoutError, urllib.error.URLError):
+                      if body is not None or i == 2:
+                          raise
+                  time.sleep(2 ** i)
+
+          def tip(owner):
+              return request(owner, "commits?per_page=1")[0]["sha"]
+
+          def tree(owner, sha):
+              result = request(owner, "git/trees/" + sha + "?recursive=1")
+              if result.get("truncated"):
+                  raise ValueError("文件列表不完整")
+              return {f["path"]: f for f in result["tree"] if f["type"] != "tree"}
+
+          def fetch(owner, meta):
+              if meta.get("size", 0) > 3_000_000:
+                  raise ValueError("单文件超过 3 MB")
+              sha = meta["sha"]
+              if owner == repo:
+                  b = base64.b64decode(request(repo, "git/blobs/" + sha)["content"])
+              else:
+                  # 所有来源均为公开仓库，只取数据，不运行其中的任何脚本。
+                  path = urllib.parse.quote(meta["path"], safe="/")
+                  url = f"https://raw.githubusercontent.com/{owner}/{meta['ref']}/{path}"
+                  with urllib.request.urlopen(url, timeout=30) as response:
+                      b = response.read(3_000_001)
+              if hashlib.sha1(b"blob %d\0" % len(b) + b).hexdigest() != sha or b.startswith(b"version https://git-lfs."):
+                  raise ValueError("文件内容校验未通过或为 LFS 指针")
+              return b
+
+          def selected(owner, directory, commit):
+              data = tree(owner, commit)
+              chosen = {}
+              dirs = {name: "skills/" + name for name in group} if owner == "obra/superpowers" else {directory.split("/")[-1]: directory}
+              for name, folder in dirs.items():
+                  prefix = folder + "/"
+                  if prefix + "SKILL.md" not in data:
+                      raise ValueError("上游技能缺失，保留旧版")
+                  for path, entry in data.items():
+                      if not path.startswith(prefix):
+                          continue
+                      rel = path[len(prefix):]
+                      if any(x in {"", ".", "..", ".git", ".github"} for x in rel.lower().split("/")) or "\\" in rel or any(ord(x)<32 for x in rel):
+                          raise ValueError("异常文件路径")
+                      chosen[root + name + "/" + rel] = dict(entry, ref=commit)
+                  if owner != "anthropics/skills":
+                      if "LICENSE" not in data:
+                          raise ValueError("许可证变动，需人工检查")
+                      chosen[root + name + "/LICENSE"] = dict(data["LICENSE"], ref=commit)
+              if any(i["mode"] not in ("100644", "100755") for i in chosen.values()):
+                  raise ValueError("包含链接或子模块，需人工检查")
+              return chosen
+
+          def same(a, b):
+              return a is not None and b is not None and (a["sha"],a["mode"]) == (b["sha"],b["mode"])
+
+          def plan(owner, directory, old, new):
+              if old == new:
+                  return {}
+              after = selected(owner, directory, new)
+              before = selected(owner, directory, old)
+              if before.keys() - after.keys():
+                  raise ValueError("上游删除或移动文件，已跳过整组")
+              changes = {}
+              for name, item in after.items():
+                  prev, here = before.get(name), local.get(name)
+                  if same(prev, item):
+                      continue
+                  if item.get("size", 0) > 3_000_000:
+                      raise ValueError("存在大文件，需人工处理")
+                  extra = b""
+                  if name == root + "multi-search-engine/SKILL.md" and here and prev and not same(here, prev):
+                      saved, original = fetch(repo, here), fetch(owner, prev)
+                      if not original or not saved.endswith(original):
+                          raise ValueError("中文适配内容需人工核对")
+                      extra = saved[:-len(original)]
+                  elif not same(prev, here) and not (prev is None and here is None) and not same(here, item):
+                      raise ValueError("存在自定义改动或文件冲突，已保留")
+                  if write:
+                      b = fetch(owner, item)
+                      if extra and b.lstrip().startswith(b"---"):
+                          raise ValueError("上游已增加元数据，需合并中文适配")
+                      b = extra + b
+                      if name.endswith("/SKILL.md"):
+                          text = b.decode("utf-8").replace("\r\n","\n")
+                          title = name.split("/")[-2]
+                          parts = text.split("---\n",2)
+                          if len(parts) != 3 or parts[0] or not re.search(r"""(?m)^name:\s*['"]?""" + re.escape(title) + r"""['"]?\s*$""",parts[1]) or not re.search(r"(?m)^description:",parts[1]):
+                              raise ValueError("技能名称或描述需核对")
+                      changes[name] = (item["mode"],b)
+                  else:
+                      changes[name] = None
+              return changes
+
+          base = request(repo, "commits/main")
+          local = tree(repo, base["sha"])
+          readme = fetch(repo, local[index]).decode("utf-8")
+          pending, skipped = {}, 0
+          report("## Skill 更新检查\n\n只比较登记的 7 个来源、21 个技能，保留自建的 test-skill。")
+          report("\n| 来源 | 已记录 | 上游 | 结果 |\n|---|---|---|---|")
+          for owner, directory in sources.items():
+              old, new = "", ""
+              try:
+                  pattern = r"\[" + re.escape(owner) + r" · [0-9a-f]+\]\(https://github\.com/" + re.escape(owner) + r"/tree/([0-9a-f]{40})/" + re.escape(directory) + r"\)"
+                  matches = re.findall(pattern, readme)
+                  if len(matches) != 1:
+                      raise ValueError("README 版本记录缺失或重复")
+                  old, new = matches[0], tip(owner)
+                  change = plan(owner, directory, old, new)
+                  if change:
+                      status = f"[{len(change)} 个文件有变更](https://github.com/{owner}/compare/{old}...{new})"
+                      if write:
+                          if len(change)>150 or sum(len(b) for _,b in change.values())>12_000_000:
+                              raise ValueError("整组变动过大，已跳过")
+                          pending.update(change)
+                          readme = re.sub(pattern, f"[{owner} · {new[:10]}](https://github.com/{owner}/tree/{new}/{directory})", readme)
+                  else:
+                      status = "技能文件无变化"
+              except Exception as e:
+                  skipped += 1
+                  status = "⚠️ 已跳过，" + (str(e) if type(e) is ValueError else type(e).__name__)
+                  print(f"::warning::{owner} 检查未完成，保留原文件。")
+              report(f"| {owner} | {old[:8]} | {new[:8]} | {status} |")
+
+          if not write:
+              report("\n本次只读。要准备更新，请在 Actions 中重新运行，选择 main 并勾选“生成更新分支”。")
+          elif not pending:
+              report("\n没有可以直接准备的更新，未创建分支。")
+          else:
+              pending[index] = ("100644",readme.encode())
+              entries = []
+              for path, (mode, data) in pending.items():
+                  blob = request(repo, "git/blobs", {"content": base64.b64encode(data).decode(), "encoding": "base64"})
+                  entries.append({"path":path, "mode":mode, "type":"blob", "sha":blob["sha"]})
+              newtree = request(repo, "git/trees", {"base_tree": base["commit"]["tree"]["sha"], "tree": entries})
+              commit = request(repo, "git/commits", {"message":"Review selected skill updates", "parents":[base["sha"]],"tree":newtree["sha"]})
+              if request(repo, "git/ref/heads/main")["object"]["sha"] != base["sha"]:
+                  raise SystemExit("main 在检查期间已有改动，请重新运行。")
+              branch = "skills-review-" + os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
+              request(repo,"git/refs",{"ref":"refs/heads/" + branch,"sha":commit["sha"]})
+              report(f"\n### [查看变更并创建拉取请求](https://github.com/{repo}/compare/main...{branch}?expand=1)")
+              report("\n仅创建了候选分支。请检查脚本、权限和指令，确认后自行合并。main 尚未修改。")
+          if skipped:
+              report(f"\n有 {skipped} 组检查未完成，请核查标记项。")
+              if not pending:
+                  raise SystemExit("存在未完成检查，详见运行摘要。")
+
+  prepare:
+    name: 手动准备更新（只建分支）
+    if: github.event_name == 'workflow_dispatch' && inputs.prepare == true
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PREPARE: '1'
+    steps: *steps
