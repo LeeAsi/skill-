@@ -11,7 +11,6 @@
 | Frontend Design | [frontend-design](frontend-design/SKILL.md) | 规划网页和应用的界面设计 | [anthropics/skills · 719bc4d770](https://github.com/anthropics/skills/tree/719bc4d770751e89b8937629f83a2f87bcdef070/skills/frontend-design) |
 | Multi Search Engine | [multi-search-engine](multi-search-engine/SKILL.md) | 多引擎检索与结果对比，实际范围取决于可用工具 | [aAAaqwq/AGI-Super-Team · 450aecb9e7](https://github.com/aAAaqwq/AGI-Super-Team/tree/450aecb9e7ce6031e547da7ff171abaedac82bc5/skills/multi-search-engine) |
 | Skill Vetter | [skill-vetter](skill-vetter/SKILL.md) | 安装第三方技能前，逐项检查权限和可疑指令 | [UseAI-pro/openclaw-skills-security · 4645f2d047](https://github.com/UseAI-pro/openclaw-skills-security/tree/4645f2d047d63e0682b01745d9fc07720110d386/skills/skill-vetter) |
-| Summarize | [summarize](summarize/SKILL.md) | 用 `summarize` 提取或总结网页、视频和文件 | [openclaw/openclaw · fd5f52016a](https://github.com/openclaw/openclaw/tree/fd5f52016acb42001794b81aba1fd41d43cdf931/skills/summarize) |
 
 ## Superpowers 的 15 个技能
 
@@ -31,5 +30,4 @@
 - Planning with Files 包含脚本和模板。换设备时需要同步计划文件。此处只收录技能文件，未注册 Codex 自动钩子或 MCP 服务。
 - Multi Search Engine 的上游缺少 `name` 和 `description` 字段，也没有附带 `config.json`。本仓库补充了 Codex 识别所需的字段和使用说明，保留上游正文。更新时请检查上游是否已补齐配置。
 - Skill Vetter 是人工审查清单。向外部团队报告问题前，请先取得用户同意并移除敏感信息。
-- Summarize 需要另装 [summarize 命令行工具](https://github.com/steipete/summarize)，并按所选模型服务配置凭据。请将密钥保存在本机或运行环境中。
 - 表中的上游链接指向本次收录的固定版本。各目录均附带对应许可证。更新时请保留所需的脚本、模板和引用文件。
